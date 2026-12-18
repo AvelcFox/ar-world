@@ -1,0 +1,9 @@
+[package]
+name = "world-perception"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+world-math = { workspace = true }
+world-map = { workspace = true }

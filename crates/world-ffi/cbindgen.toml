@@ -1,0 +1,6 @@
+language = "C"
+include_guard = "WORLD_CORE_H"
+pragma_once = true
+
+[export]
+include = ["WorldHandle", "Pose6DoF", "CameraIntrinsics", "ImuSample", "FloorQueryResult", "DynamicObstacle", "SurfaceType"]

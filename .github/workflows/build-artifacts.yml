@@ -1,0 +1,107 @@
+name: Build Artifacts
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-desktop:
+    name: Build (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows-x86_64
+            os: windows-latest
+            files: |
+              target/release/world_ffi.dll
+              target/release/world_ffi.lib
+          - name: linux-x86_64
+            os: ubuntu-latest
+            files: |
+              target/release/libworld_ffi.so
+              target/release/libworld_ffi.a
+          - name: macos-arm64
+            os: macos-latest
+            files: |
+              target/release/libworld_ffi.dylib
+              target/release/libworld_ffi.a
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build world-ffi (release)
+        run: cargo build -p world-ffi --release
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: world-ffi-${{ matrix.name }}
+          path: |
+            ${{ matrix.files }}
+            crates/world-ffi/include/world_core.h
+
+  build-ios:
+    name: Build (iOS arm64 - iPhone 12+)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain with iOS target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build world-ffi for iOS (release)
+        run: cargo build -p world-ffi --release --target aarch64-apple-ios
+
+      - name: Upload iOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: world-ffi-ios-arm64
+          path: |
+            target/aarch64-apple-ios/release/libworld_ffi.a
+            crates/world-ffi/include/world_core.h
+
+  release:
+    name: GitHub Release
+    needs: [build-desktop, build-ios]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Pack release archives
+        run: |
+          cd artifacts
+          for dir in */; do
+            name="${dir%/}"
+            zip -r "../${name}.zip" "$name"
+          done
+
+      - name: Publish Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: "*.zip"
+          generate_release_notes: true
