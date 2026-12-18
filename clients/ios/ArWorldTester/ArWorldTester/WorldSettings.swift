@@ -10,7 +10,6 @@ final class WorldSettings: ObservableObject {
     @AppStorage("showBreadcrumbs") var showBreadcrumbs: Bool = true
     @AppStorage("showDynamicObstacles") var showDynamicObstacles: Bool = true
     @AppStorage("showSafeStepCursor") var showSafeStepCursor: Bool = true
-    @AppStorage("showARKitPlanes") var showARKitPlanes: Bool = false
     @AppStorage("showStatsHUD") var showStatsHUD: Bool = true
     @AppStorage("overlayOpacity") var overlayOpacity: Double = 0.55
 
@@ -44,7 +43,6 @@ final class WorldSettings: ObservableObject {
         showBreadcrumbs = true
         showDynamicObstacles = true
         showSafeStepCursor = true
-        showARKitPlanes = false
         showStatsHUD = true
         overlayOpacity = 0.55
         mapSizeM = 12.0
@@ -64,6 +62,7 @@ final class WorldTelemetry: ObservableObject {
     @Published var floorCells: UInt32 = 0
     @Published var multiLayerCells: UInt32 = 0
     @Published var wallCells: UInt32 = 0
+    @Published var voxelCount: UInt32 = 0
     @Published var dynamicCount: Int = 0
     @Published var breadcrumbCount: Int = 0
     @Published var lastStepStatus: String = "Allowed"

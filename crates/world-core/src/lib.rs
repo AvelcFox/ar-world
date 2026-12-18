@@ -12,12 +12,16 @@ pub mod replay;
 
 use std::sync::{Arc, RwLock};
 
+use world_localization::DepthOdometry;
 use world_map::{
-    Breadcrumb, DynamicObstacle, FloorLayer, FloorQueryResult, SurfaceType, WorldMap,
-    DEFAULT_MIN_CONFIDENCE,
+    Breadcrumb, DynamicObstacle, FloorLayer, FloorQueryResult, SparseVoxelMap, SurfaceType,
+    WorldMap, DEFAULT_MIN_CONFIDENCE,
 };
 use world_math::{CameraIntrinsics, ImuPredictor, ImuSample, Pose6DoF, Vec3};
-use world_perception::{CameraFrame, MockPerceptionBackend, OcclusionBuffer, PerceptionBackend};
+use world_perception::{
+    extract_from_depth_frame, CameraFrame, DepthSemanticFrame, DynamicTracker,
+    MockPerceptionBackend, NoopPerceptionBackend, OcclusionBuffer, PerceptionBackend,
+};
 
 /// Configuration for `WorldEngine`.
 #[repr(C)]
@@ -72,6 +76,8 @@ pub struct StepResolution {
 pub struct WorldSnapshot {
     pub pose: Pose6DoF,
     pub map: WorldMap,
+    /// Number of allocated voxels in the live TSDF volume.
+    pub voxel_count: usize,
     pub occlusion: OcclusionBuffer,
     pub timestamp_s: f64,
 }
@@ -81,6 +87,10 @@ pub struct WorldEngine {
     config: WorldConfig,
     imu: ImuPredictor,
     map: WorldMap,
+    voxel_map: SparseVoxelMap,
+    depth_tracker: DynamicTracker,
+    depth_odometry: DepthOdometry,
+    depth_frame_counter: u64,
     occlusion: OcclusionBuffer,
     perception: Box<dyn PerceptionBackend>,
     last_perception_ts: Option<f64>,
@@ -90,10 +100,12 @@ pub struct WorldEngine {
 impl WorldEngine {
     pub fn new(config: WorldConfig, perception: Box<dyn PerceptionBackend>) -> Self {
         let map = WorldMap::new(config.map_size_m, config.cell_resolution_m);
+        let voxel_map = SparseVoxelMap::default();
         let occlusion = OcclusionBuffer::empty();
         let snap = Arc::new(WorldSnapshot {
             pose: Pose6DoF::default(),
             map: map.clone(),
+            voxel_count: voxel_map.voxel_count(),
             occlusion: occlusion.clone(),
             timestamp_s: 0.0,
         });
@@ -101,6 +113,10 @@ impl WorldEngine {
             config,
             imu: ImuPredictor::new(),
             map,
+            voxel_map,
+            depth_tracker: DynamicTracker::new(),
+            depth_odometry: DepthOdometry::new(),
+            depth_frame_counter: 0,
             occlusion,
             perception,
             last_perception_ts: None,
@@ -110,6 +126,11 @@ impl WorldEngine {
 
     pub fn with_mock_backend(config: WorldConfig) -> Self {
         Self::new(config, Box::new(MockPerceptionBackend::new()))
+    }
+
+    /// Create an engine that starts with an empty map and never fabricates scene data.
+    pub fn new_default() -> Self {
+        Self::new(WorldConfig::default(), Box::new(NoopPerceptionBackend))
     }
 
     pub fn push_imu(&mut self, sample: ImuSample) {
@@ -124,9 +145,13 @@ impl WorldEngine {
         self.map.push_breadcrumb(foot_pos, pose.timestamp_s as f32);
     }
 
-    /// Feed a camera frame into the world engine.
-    /// Perception runs at `config.perception_interval_s` to stay cool and fast on mobile NPU.
-    pub fn push_frame(&mut self, rgb_bytes: &[u8], intrinsics: CameraIntrinsics, timestamp_s: f64) {
+    /// Feed a packed grayscale camera frame to the perception/localization pipeline.
+    pub fn push_frame(
+        &mut self,
+        image_bytes: &[u8],
+        intrinsics: CameraIntrinsics,
+        timestamp_s: f64,
+    ) {
         let pose = self.imu.latest_pose();
         let should_run_perception = match self.last_perception_ts {
             None => true,
@@ -135,7 +160,8 @@ impl WorldEngine {
 
         if should_run_perception {
             let frame = CameraFrame {
-                rgb_bytes,
+                image_bytes,
+                image_stride_bytes: intrinsics.width as usize,
                 intrinsics,
                 pose,
                 timestamp_s,
@@ -155,12 +181,92 @@ impl WorldEngine {
         let snap = Arc::new(WorldSnapshot {
             pose,
             map: self.map.clone(),
+            voxel_count: self.voxel_map.voxel_count(),
             occlusion: self.occlusion.clone(),
             timestamp_s,
         });
         if let Ok(mut guard) = self.snapshot.write() {
             *guard = snap;
         }
+    }
+
+    /// Integrate a raw metric depth image into both the 3D TSDF and navigation map.
+    /// This path does not consume ARKit/ARCore plane anchors or platform world meshes.
+    pub fn push_depth_frame(
+        &mut self,
+        depth_m: &[f32],
+        intrinsics: CameraIntrinsics,
+        timestamp_s: f64,
+        stride: usize,
+    ) -> usize {
+        let expected = (intrinsics.width as usize).saturating_mul(intrinsics.height as usize);
+        if expected == 0 || depth_m.len() < expected {
+            return 0;
+        }
+
+        let predicted_pose = self.imu.latest_pose();
+        let tracking = self.depth_odometry.track(
+            depth_m,
+            intrinsics,
+            predicted_pose,
+            timestamp_s,
+            stride.max(1),
+        );
+        if !tracking.tracked {
+            // Never corrupt the map with a depth frame whose pose could not be estimated.
+            return 0;
+        }
+        let pose = tracking.pose;
+        self.imu.set_anchor_pose(pose);
+        self.map.recenter([pose.pos().x, pose.pos().z]);
+        let foot_pos = Vec3::new(
+            pose.pos().x,
+            pose.pos().y - self.config.eye_height_m,
+            pose.pos().z,
+        );
+        self.map.push_breadcrumb(foot_pos, timestamp_s as f32);
+        let integrated =
+            self.voxel_map
+                .integrate_depth(depth_m, intrinsics, pose, timestamp_s, stride.max(1));
+        self.depth_frame_counter += 1;
+        if self.depth_frame_counter % 30 == 0 {
+            self.voxel_map.prune_outside(pose.pos(), 12.0);
+        }
+
+        let frame = DepthSemanticFrame {
+            intrinsics,
+            pose,
+            depth_m: depth_m[..expected].to_vec(),
+            semantics: vec![0; expected],
+            timestamp_s,
+        };
+        let (observations, clusters, occlusion) =
+            extract_from_depth_frame(&frame, stride.max(1), 0.15, 8.0);
+        for observation in observations {
+            self.map.integrate_observation(observation);
+        }
+        let dynamic = self.depth_tracker.update(&clusters, timestamp_s);
+        self.map.set_dynamic_obstacles(dynamic);
+        self.map.rebuild_esdf();
+        if occlusion.width > 0 && occlusion.height > 0 {
+            self.occlusion = occlusion;
+        }
+
+        let snap = Arc::new(WorldSnapshot {
+            pose,
+            map: self.map.clone(),
+            voxel_count: self.voxel_map.voxel_count(),
+            occlusion: self.occlusion.clone(),
+            timestamp_s,
+        });
+        if let Ok(mut guard) = self.snapshot.write() {
+            *guard = snap;
+        }
+        integrated
+    }
+
+    pub fn voxel_map(&self) -> &SparseVoxelMap {
+        &self.voxel_map
     }
 
     /// Replay a `RecordedSession` directly through the engine.
@@ -362,6 +468,32 @@ mod tests {
 
         let wall_step = engine.resolve_step([0.0, 0.0, -3.5], [0.0, 0.0, -3.95], 0.3, 0.25);
         assert_eq!(wall_step.status, StepStatus::BlockedWall);
+    }
+
+    #[test]
+    fn raw_depth_frames_initialize_and_update_the_native_3d_map() {
+        let mut engine = WorldEngine::new_default();
+        let intrinsics = CameraIntrinsics {
+            fx: 100.0,
+            fy: 100.0,
+            cx: 32.0,
+            cy: 24.0,
+            width: 64,
+            height: 48,
+        };
+        let mut depth = vec![2.0_f32; 64 * 48];
+        // Add a second depth plane to avoid a completely degenerate single-plane scene.
+        for y in 0..48 {
+            for x in 32..64 {
+                depth[y * 64 + x] = 1.4;
+            }
+        }
+        let first = engine.push_depth_frame(&depth, intrinsics, 0.0, 3);
+        assert!(first > 0);
+        let before = engine.voxel_map().voxel_count();
+        let second = engine.push_depth_frame(&depth, intrinsics, 0.033, 3);
+        assert!(second > 0);
+        assert!(engine.voxel_map().voxel_count() >= before);
     }
 
     #[test]

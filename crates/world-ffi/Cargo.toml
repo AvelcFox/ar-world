@@ -11,3 +11,5 @@ crate-type = ["cdylib", "staticlib", "rlib"]
 world-math = { workspace = true }
 world-map = { workspace = true }
 world-core = { workspace = true }
+
+world-perception = { workspace = true }

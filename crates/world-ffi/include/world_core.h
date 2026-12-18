@@ -107,6 +107,7 @@ typedef struct WorldMapStats {
     uint32_t floor_cells;
     uint32_t multi_layer_cells;
     uint32_t wall_cells;
+    uint32_t voxel_count;
 } WorldMapStats;
 
 WorldHandle *world_create_default(void);
@@ -116,10 +117,21 @@ void world_destroy(WorldHandle *handle);
 void world_push_imu(WorldHandle *handle, ImuSample sample);
 void world_push_external_pose(WorldHandle *handle, Pose6DoF pose);
 void world_push_frame(WorldHandle *handle,
-                      const uint8_t *rgb_ptr,
-                      size_t rgb_len,
+                      const uint8_t *gray_ptr,
+                      size_t gray_len,
                       CameraIntrinsics intrinsics,
                       double timestamp_s);
+void world_push_gray_frame(WorldHandle *handle,
+                           const uint8_t *gray_ptr,
+                           size_t gray_len,
+                           CameraIntrinsics intrinsics,
+                           double timestamp_s);
+size_t world_push_depth_frame(WorldHandle *handle,
+                              const float *depth_ptr,
+                              size_t depth_len,
+                              CameraIntrinsics intrinsics,
+                              double timestamp_s,
+                              size_t stride);
 
 Pose6DoF world_get_pose(const WorldHandle *handle);
 FloorQueryResult world_query_floor(const WorldHandle *handle, float x, float z, float reference_y);

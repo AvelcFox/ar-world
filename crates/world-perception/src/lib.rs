@@ -18,7 +18,9 @@ use world_math::{CameraIntrinsics, Pose6DoF, Vec3};
 /// Lightweight descriptor of an input camera frame passed from a platform adapter.
 #[derive(Clone, Debug)]
 pub struct CameraFrame<'a> {
-    pub rgb_bytes: &'a [u8],
+    /// Packed 8-bit grayscale luma image (one byte per pixel).
+    pub image_bytes: &'a [u8],
+    pub image_stride_bytes: usize,
     pub intrinsics: CameraIntrinsics,
     pub pose: Pose6DoF,
     pub timestamp_s: f64,
@@ -58,6 +60,23 @@ pub struct PerceptionOutput {
 pub trait PerceptionBackend: Send {
     fn name(&self) -> &str;
     fn process_frame(&mut self, frame: &CameraFrame<'_>) -> PerceptionOutput;
+}
+
+/// Production-safe backend used until a platform supplies a real perception model.
+/// Unlike MockPerceptionBackend, it never invents geometry.
+pub struct NoopPerceptionBackend;
+
+impl PerceptionBackend for NoopPerceptionBackend {
+    fn name(&self) -> &str {
+        "NoopPerception"
+    }
+
+    fn process_frame(&mut self, frame: &CameraFrame<'_>) -> PerceptionOutput {
+        PerceptionOutput {
+            timestamp_s: frame.timestamp_s,
+            ..PerceptionOutput::default()
+        }
+    }
 }
 
 /// Deterministic synthetic room backend for testing without a real camera.

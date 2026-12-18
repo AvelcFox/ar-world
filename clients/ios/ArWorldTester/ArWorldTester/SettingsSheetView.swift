@@ -15,7 +15,6 @@ struct SettingsSheetView: View {
                     Toggle("След пользователя (Breadcrumbs)", isOn: $settings.showBreadcrumbs)
                     Toggle("Динамика (люди / машины)", isOn: $settings.showDynamicObstacles)
                     Toggle("Курсор проверки шага (Safe-Step)", isOn: $settings.showSafeStepCursor)
-                    Toggle("Сырые плоскости ARKit", isOn: $settings.showARKitPlanes)
                     Toggle("Верхний HUD телеметрии", isOn: $settings.showStatsHUD)
 
                     VStack(alignment: .leading) {

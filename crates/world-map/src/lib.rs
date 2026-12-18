@@ -6,6 +6,9 @@
 //! - Simplified 2D ESDF distance-to-wall field for fast collision queries.
 //! - Breadcrumb trail recording the user's verified walkable path.
 
+pub mod voxel;
+pub use voxel::{SparseVoxelMap, TsdfVoxel, VoxelKey};
+
 use world_math::{normal_up_dot, Vec3};
 
 pub const MAX_LAYERS_PER_CELL: usize = 3;

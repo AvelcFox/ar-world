@@ -42,6 +42,7 @@ struct ContentView: View {
             hudBadge(title: "Пол", value: "\(telemetry.floorCells)")
             hudBadge(title: "Слои", value: "\(telemetry.multiLayerCells)")
             hudBadge(title: "Стены", value: "\(telemetry.wallCells)")
+            hudBadge(title: "3D voxels", value: "\(telemetry.voxelCount)")
             hudBadge(title: "Шаг", value: telemetry.lastStepStatus)
         }
         .padding(.horizontal, 12)

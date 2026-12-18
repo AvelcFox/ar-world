@@ -3,14 +3,15 @@
 //! Allows Unity, Unreal, Godot, Swift (iOS), Kotlin (Android), and C/C++ hosts
 //! to consume the universal Rust engine without platform-specific coupling.
 
-use std::slice;
+use std::{slice, sync::Mutex};
 
 use world_core::{StepResolution, StepStatus, WorldConfig, WorldEngine};
 use world_map::{Breadcrumb, DynamicObstacle, FloorLayer, FloorQueryResult, SurfaceType};
 use world_math::{CameraIntrinsics, ImuSample, Pose6DoF};
+use world_perception::NoopPerceptionBackend;
 
 /// Opaque handle to a running `WorldEngine`.
-pub struct WorldHandle(WorldEngine);
+pub struct WorldHandle(Mutex<WorldEngine>);
 
 /// Compact map statistics exposed over C ABI.
 #[repr(C)]
@@ -19,26 +20,27 @@ pub struct WorldMapStats {
     pub floor_cells: u32,
     pub multi_layer_cells: u32,
     pub wall_cells: u32,
+    pub voxel_count: u32,
 }
 
-/// Create a new `WorldEngine` instance with default settings and mock perception.
+/// Create a new `WorldEngine` instance with default settings and an empty production backend.
 ///
 /// # Safety
 /// Caller must eventually release the returned handle with `world_destroy`.
 #[no_mangle]
 pub extern "C" fn world_create_default() -> *mut WorldHandle {
-    let engine = WorldEngine::with_mock_backend(WorldConfig::default());
-    Box::into_raw(Box::new(WorldHandle(engine)))
+    let engine = WorldEngine::new_default();
+    Box::into_raw(Box::new(WorldHandle(Mutex::new(engine))))
 }
 
-/// Create a new `WorldEngine` instance with an explicit `WorldConfig`.
+/// Create a new `WorldEngine` instance with an explicit `WorldConfig` and no synthetic perception.
 ///
 /// # Safety
 /// Caller must eventually release the returned handle with `world_destroy`.
 #[no_mangle]
 pub extern "C" fn world_create_with_config(config: WorldConfig) -> *mut WorldHandle {
-    let engine = WorldEngine::with_mock_backend(config);
-    Box::into_raw(Box::new(WorldHandle(engine)))
+    let engine = WorldEngine::new(config, Box::new(NoopPerceptionBackend));
+    Box::into_raw(Box::new(WorldHandle(Mutex::new(engine))))
 }
 
 /// Destroy a `WorldEngine` handle created by `world_create_*`.
@@ -61,8 +63,10 @@ pub unsafe extern "C" fn world_destroy(handle: *mut WorldHandle) {
 /// `handle` must be a valid pointer to a `WorldHandle`.
 #[no_mangle]
 pub unsafe extern "C" fn world_push_imu(handle: *mut WorldHandle, sample: ImuSample) {
-    if let Some(h) = unsafe { handle.as_mut() } {
-        h.0.push_imu(sample);
+    if let Some(h) = unsafe { handle.as_ref() } {
+        if let Ok(mut engine) = h.0.lock() {
+            engine.push_imu(sample);
+        }
     }
 }
 
@@ -72,32 +76,77 @@ pub unsafe extern "C" fn world_push_imu(handle: *mut WorldHandle, sample: ImuSam
 /// `handle` must be a valid pointer to a `WorldHandle`.
 #[no_mangle]
 pub unsafe extern "C" fn world_push_external_pose(handle: *mut WorldHandle, pose: Pose6DoF) {
-    if let Some(h) = unsafe { handle.as_mut() } {
-        h.0.push_external_pose(pose);
+    if let Some(h) = unsafe { handle.as_ref() } {
+        if let Ok(mut engine) = h.0.lock() {
+            engine.push_external_pose(pose);
+        }
     }
 }
 
-/// Push an RGB camera frame into the engine.
+/// Push a packed Gray8 camera frame into the engine.
 ///
 /// # Safety
-/// `handle` must be a valid pointer. If `rgb_len > 0`, `rgb_ptr` must be valid for `rgb_len` bytes.
+/// `handle` must be valid. The byte buffer must contain at least width*height luma bytes.
 #[no_mangle]
 pub unsafe extern "C" fn world_push_frame(
     handle: *mut WorldHandle,
-    rgb_ptr: *const u8,
-    rgb_len: usize,
+    gray_ptr: *const u8,
+    gray_len: usize,
     intrinsics: CameraIntrinsics,
     timestamp_s: f64,
 ) {
-    let Some(h) = (unsafe { handle.as_mut() }) else {
+    let Some(h) = (unsafe { handle.as_ref() }) else {
         return;
     };
-    let bytes = if !rgb_ptr.is_null() && rgb_len > 0 {
-        unsafe { slice::from_raw_parts(rgb_ptr, rgb_len) }
+    let bytes = if !gray_ptr.is_null() && gray_len > 0 {
+        unsafe { slice::from_raw_parts(gray_ptr, gray_len) }
     } else {
         &[]
     };
-    h.0.push_frame(bytes, intrinsics, timestamp_s);
+    if let Ok(mut engine) = h.0.lock() {
+        engine.push_frame(bytes, intrinsics, timestamp_s);
+    }
+}
+
+/// Explicit Gray8 alias for new platform adapters.
+#[no_mangle]
+pub unsafe extern "C" fn world_push_gray_frame(
+    handle: *mut WorldHandle,
+    gray_ptr: *const u8,
+    gray_len: usize,
+    intrinsics: CameraIntrinsics,
+    timestamp_s: f64,
+) {
+    unsafe {
+        world_push_frame(handle, gray_ptr, gray_len, intrinsics, timestamp_s);
+    }
+}
+
+/// Push a raw metric depth image into the 3D mapper.
+/// Depth values are camera-space Z in meters and must contain width*height floats.
+///
+/// # Safety
+/// `handle` must be valid and `depth_ptr` must reference `depth_len` readable floats.
+#[no_mangle]
+pub unsafe extern "C" fn world_push_depth_frame(
+    handle: *mut WorldHandle,
+    depth_ptr: *const f32,
+    depth_len: usize,
+    intrinsics: CameraIntrinsics,
+    timestamp_s: f64,
+    stride: usize,
+) -> usize {
+    let Some(h) = (unsafe { handle.as_ref() }) else {
+        return 0;
+    };
+    if depth_ptr.is_null() || depth_len == 0 {
+        return 0;
+    }
+    let depth = unsafe { slice::from_raw_parts(depth_ptr, depth_len) };
+    match h.0.lock() {
+        Ok(mut engine) => engine.push_depth_frame(depth, intrinsics, timestamp_s, stride),
+        Err(_) => 0,
+    }
 }
 
 /// Query the latest predicted 6DoF pose.
@@ -107,7 +156,11 @@ pub unsafe extern "C" fn world_push_frame(
 #[no_mangle]
 pub unsafe extern "C" fn world_get_pose(handle: *const WorldHandle) -> Pose6DoF {
     match unsafe { handle.as_ref() } {
-        Some(h) => h.0.latest_pose(),
+        Some(h) => {
+            h.0.lock()
+                .map(|engine| engine.latest_pose())
+                .unwrap_or_default()
+        }
         None => Pose6DoF::default(),
     }
 }
@@ -124,7 +177,11 @@ pub unsafe extern "C" fn world_query_floor(
     reference_y: f32,
 ) -> FloorQueryResult {
     match unsafe { handle.as_ref() } {
-        Some(h) => h.0.query_floor(x, z, reference_y),
+        Some(h) => {
+            h.0.lock()
+                .map(|engine| engine.query_floor(x, z, reference_y))
+                .unwrap_or_default()
+        }
         None => FloorQueryResult::default(),
     }
 }
@@ -145,7 +202,10 @@ pub unsafe extern "C" fn world_get_layers_at(
     let Some(h) = (unsafe { handle.as_ref() }) else {
         return 0;
     };
-    let layers = h.0.query_layers(x, z);
+    let Ok(engine) = h.0.lock() else {
+        return 0;
+    };
+    let layers = engine.query_layers(x, z);
     if !out_buf.is_null() && max_count > 0 {
         let to_copy = layers.len().min(max_count);
         unsafe {
@@ -179,7 +239,17 @@ pub unsafe extern "C" fn world_resolve_step(
     let cur = unsafe { [(*current_pos), *current_pos.add(1), *current_pos.add(2)] };
     let dst = unsafe { [(*desired_pos), *desired_pos.add(1), *desired_pos.add(2)] };
     match unsafe { handle.as_ref() } {
-        Some(h) => h.0.resolve_step(cur, dst, max_step_up_m, agent_radius_m),
+        Some(h) => {
+            h.0.lock()
+                .map(|engine| engine.resolve_step(cur, dst, max_step_up_m, agent_radius_m))
+                .unwrap_or(StepResolution {
+                    status: StepStatus::BlockedUnknown,
+                    resolved_pos: cur,
+                    surface: SurfaceType::Unknown,
+                    floor_confidence: 0.0,
+                    requires_drop_down: false,
+                })
+        }
         None => StepResolution {
             status: StepStatus::BlockedUnknown,
             resolved_pos: cur,
@@ -201,7 +271,11 @@ pub unsafe extern "C" fn world_query_wall_distance(
     z: f32,
 ) -> f32 {
     match unsafe { handle.as_ref() } {
-        Some(h) => h.0.query_wall_distance(x, z),
+        Some(h) => {
+            h.0.lock()
+                .map(|engine| engine.query_wall_distance(x, z))
+                .unwrap_or(0.0)
+        }
         None => 0.0,
     }
 }
@@ -219,7 +293,10 @@ pub unsafe extern "C" fn world_get_dynamic_obstacles(
     let Some(h) = (unsafe { handle.as_ref() }) else {
         return 0;
     };
-    let list = h.0.dynamic_obstacles();
+    let Ok(engine) = h.0.lock() else {
+        return 0;
+    };
+    let list = engine.dynamic_obstacles();
     if !out_buf.is_null() && max_count > 0 {
         let to_copy = list.len().min(max_count);
         unsafe {
@@ -242,7 +319,10 @@ pub unsafe extern "C" fn world_get_breadcrumbs(
     let Some(h) = (unsafe { handle.as_ref() }) else {
         return 0;
     };
-    let list = h.0.breadcrumbs();
+    let Ok(engine) = h.0.lock() else {
+        return 0;
+    };
+    let list = engine.breadcrumbs();
     if !out_buf.is_null() && max_count > 0 {
         let to_copy = list.len().min(max_count);
         unsafe {
@@ -265,7 +345,10 @@ pub unsafe extern "C" fn world_get_occlusion_dims(
     let Some(h) = (unsafe { handle.as_ref() }) else {
         return;
     };
-    let occ = h.0.occlusion();
+    let Ok(engine) = h.0.lock() else {
+        return;
+    };
+    let occ = engine.occlusion();
     if !out_width.is_null() {
         unsafe { *out_width = occ.width };
     }
@@ -288,7 +371,10 @@ pub unsafe extern "C" fn world_copy_occlusion_depth(
     let Some(h) = (unsafe { handle.as_ref() }) else {
         return 0;
     };
-    let depth = &h.0.occlusion().depth_m;
+    let Ok(engine) = h.0.lock() else {
+        return 0;
+    };
+    let depth = &engine.occlusion().depth_m;
     if !out_depth.is_null() && max_floats > 0 {
         let to_copy = depth.len().min(max_floats);
         unsafe {
@@ -306,11 +392,15 @@ pub unsafe extern "C" fn world_copy_occlusion_depth(
 pub unsafe extern "C" fn world_get_map_stats(handle: *const WorldHandle) -> WorldMapStats {
     match unsafe { handle.as_ref() } {
         Some(h) => {
-            let (floor_cells, multi_layer_cells, wall_cells) = h.0.map_stats();
+            let Ok(engine) = h.0.lock() else {
+                return WorldMapStats::default();
+            };
+            let (floor_cells, multi_layer_cells, wall_cells) = engine.map_stats();
             WorldMapStats {
                 floor_cells: floor_cells as u32,
                 multi_layer_cells: multi_layer_cells as u32,
                 wall_cells: wall_cells as u32,
+                voxel_count: engine.voxel_map().voxel_count().min(u32::MAX as usize) as u32,
             }
         }
         None => WorldMapStats::default(),
@@ -320,6 +410,37 @@ pub unsafe extern "C" fn world_get_map_stats(handle: *const WorldHandle) -> Worl
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ffi_handle_serializes_concurrent_sensor_and_query_calls() {
+        let handle = world_create_default();
+        let address = handle as usize;
+        let workers: Vec<_> = (0..4)
+            .map(|worker| {
+                std::thread::spawn(move || {
+                    let ptr = address as *mut WorldHandle;
+                    for i in 0..100 {
+                        let sample = ImuSample {
+                            accel: [0.0, 9.80665, 0.0],
+                            gyro: [0.0, 0.001, 0.0],
+                            timestamp_s: (worker * 100 + i) as f64 * 0.001,
+                        };
+                        unsafe {
+                            world_push_imu(ptr, sample);
+                        }
+                        let _ = unsafe { world_get_pose(ptr) };
+                        let _ = unsafe { world_get_map_stats(ptr) };
+                    }
+                })
+            })
+            .collect();
+        for worker in workers {
+            worker.join().unwrap();
+        }
+        unsafe {
+            world_destroy(handle);
+        }
+    }
 
     #[test]
     fn ffi_lifecycle_roundtrip() {
@@ -345,9 +466,28 @@ mod tests {
             };
             world_push_frame(handle, std::ptr::null(), 0, intrinsics, 0.0);
 
+            let depth_intrinsics = CameraIntrinsics {
+                fx: 32.0,
+                fy: 32.0,
+                cx: 8.0,
+                cy: 8.0,
+                width: 16,
+                height: 16,
+            };
+            let depth = [2.0_f32; 16 * 16];
+            let integrated = world_push_depth_frame(
+                handle,
+                depth.as_ptr(),
+                depth.len(),
+                depth_intrinsics,
+                0.1,
+                2,
+            );
+            assert!(integrated > 0);
+
             let mut layers = [FloorLayer::default(); 3];
             let layer_count = world_get_layers_at(handle, 1.0, -1.6, layers.as_mut_ptr(), 3);
-            assert_eq!(layer_count, 2);
+            assert_eq!(layer_count, 0);
 
             let cur = [0.0_f32, 0.0, 0.0];
             let dst = [5.0_f32, 0.0, 5.0];
@@ -355,14 +495,15 @@ mod tests {
             assert_eq!(step.status, StepStatus::BlockedUnknown);
 
             let stats = world_get_map_stats(handle);
-            assert!(stats.floor_cells > 0);
-            assert!(stats.multi_layer_cells > 0);
+            assert!(stats.floor_cells >= 1);
+            assert!(stats.multi_layer_cells <= stats.floor_cells);
             assert!(stats.wall_cells > 0);
+            assert!(stats.voxel_count > 0);
 
             let mut w = 0u32;
             let mut h = 0u32;
             world_get_occlusion_dims(handle, &mut w, &mut h);
-            assert!(w > 0 && h > 0);
+            assert_eq!((w, h), (16, 16));
 
             let bc_count = world_get_breadcrumbs(handle, std::ptr::null_mut(), 0);
             assert!(bc_count >= 1);

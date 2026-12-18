@@ -17,7 +17,6 @@ struct ARWorldView: UIViewRepresentable {
 
     func makeUIView(context: Context) -> ARSCNView {
         let view = ARSCNView(frame: .zero)
-        view.delegate = context.coordinator
         view.session.delegate = context.coordinator
         view.automaticallyUpdatesLighting = true
         view.scene = SCNScene()
@@ -28,7 +27,6 @@ struct ARWorldView: UIViewRepresentable {
         root.addChildNode(context.coordinator.breadcrumbsNode)
         root.addChildNode(context.coordinator.dynamicNode)
         root.addChildNode(context.coordinator.cursorNode)
-        root.addChildNode(context.coordinator.arkitPlanesNode)
 
         context.coordinator.arView = view
         controller.coordinator = context.coordinator
@@ -43,10 +41,9 @@ struct ARWorldView: UIViewRepresentable {
         c.breadcrumbsNode.isHidden = !settings.showBreadcrumbs
         c.dynamicNode.isHidden = !settings.showDynamicObstacles
         c.cursorNode.isHidden = !settings.showSafeStepCursor
-        c.arkitPlanesNode.isHidden = !settings.showARKitPlanes
     }
 
-    final class Coordinator: NSObject, ARSCNViewDelegate, ARSessionDelegate {
+    final class Coordinator: NSObject, ARSessionDelegate {
         let settings: WorldSettings
         let telemetry: WorldTelemetry
         let controller: ARWorldController
@@ -62,9 +59,10 @@ struct ARWorldView: UIViewRepresentable {
         let breadcrumbsNode = SCNNode()
         let dynamicNode = SCNNode()
         let cursorNode = SCNNode()
-        let arkitPlanesNode = SCNNode()
 
         private var lastOverlayUpdate: TimeInterval = 0
+        private var lastGrayFrameTimestamp: TimeInterval = 0
+        private var sessionTimestampOffset: TimeInterval?
         private var frameCounter = 0
         private var lastFpsTick: TimeInterval = 0
         private var cursorSphere: SCNNode?
@@ -89,8 +87,13 @@ struct ARWorldView: UIViewRepresentable {
 
         func startSession() {
             guard let arView else { return }
+            motionManager.stopDeviceMotionUpdates()
+            sessionTimestampOffset = nil
+            lastGrayFrameTimestamp = 0
             let config = ARWorldTrackingConfiguration()
-            config.planeDetection = [.horizontal, .vertical]
+            // Do not request ARKit plane detection or consume ARPlaneAnchor geometry.
+            // ARKit is currently only a temporary pose reference while the native VIO is built.
+            config.planeDetection = []
             config.worldAlignment = .gravity
             if ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth) {
                 config.frameSemantics.insert(.sceneDepth)
@@ -144,15 +147,56 @@ struct ARWorldView: UIViewRepresentable {
         }
 
         private func clearOverlayNodes() {
-            [surfacesNode, wallsNode, breadcrumbsNode, dynamicNode, arkitPlanesNode].forEach { container in
+            [surfacesNode, wallsNode, breadcrumbsNode, dynamicNode].forEach { container in
                 container.childNodes.forEach { $0.removeFromParentNode() }
             }
+        }
+
+        private static func copyLumaPlane(_ pixelBuffer: CVPixelBuffer) -> [UInt8]? {
+            CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
+            defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
+            guard CVPixelBufferGetPlaneCount(pixelBuffer) > 0,
+                  let baseAddress = CVPixelBufferGetBaseAddressOfPlane(pixelBuffer, 0) else { return nil }
+            let width = CVPixelBufferGetWidthOfPlane(pixelBuffer, 0)
+            let height = CVPixelBufferGetHeightOfPlane(pixelBuffer, 0)
+            let bytesPerRow = CVPixelBufferGetBytesPerRowOfPlane(pixelBuffer, 0)
+            let source = baseAddress.assumingMemoryBound(to: UInt8.self)
+            var gray = [UInt8](repeating: 0, count: width * height)
+            for y in 0..<height {
+                let row = source.advanced(by: y * bytesPerRow)
+                gray.replaceSubrange((y * width)..<((y + 1) * width), with: UnsafeBufferPointer(start: row, count: width))
+            }
+            return gray
+        }
+
+        private static func copyDepthMap(_ pixelBuffer: CVPixelBuffer) -> (values: [Float], width: Int, height: Int)? {
+            CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
+            defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
+
+            let width = CVPixelBufferGetWidth(pixelBuffer)
+            let height = CVPixelBufferGetHeight(pixelBuffer)
+            let bytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
+            guard width > 0, height > 0,
+                  let baseAddress = CVPixelBufferGetBaseAddress(pixelBuffer) else { return nil }
+
+            let rowStride = bytesPerRow / MemoryLayout<Float32>.size
+            let source = baseAddress.assumingMemoryBound(to: Float32.self)
+            var values = [Float](repeating: 0, count: width * height)
+            for y in 0..<height {
+                let row = source.advanced(by: y * rowStride)
+                for x in 0..<width { values[y * width + x] = row[x] }
+            }
+            return (values, width, height)
         }
 
         // MARK: - ARSessionDelegate
 
         func session(_ session: ARSession, didUpdate frame: ARFrame) {
-            let t = frame.timestamp
+            // ARFrame timestamps are session-relative; CoreMotion timestamps are boot-relative.
+            // Calibrate a monotonic offset once so every sensor stream shares one clock.
+            let now = ProcessInfo.processInfo.systemUptime
+            if sessionTimestampOffset == nil { sessionTimestampOffset = now - frame.timestamp }
+            let t = frame.timestamp + (sessionTimestampOffset ?? 0)
             let transform = frame.camera.transform
             let pos = SIMD3<Float>(transform.columns.3.x, transform.columns.3.y, transform.columns.3.z)
             let rot = simd_quatf(transform)
@@ -168,8 +212,25 @@ struct ARWorldView: UIViewRepresentable {
                 height: UInt32(res.height)
             )
 
-            bridge.pushPose(position: pos, rotation: rot, timestamp: t)
-            bridge.pushFrame(intrinsics: intrinsics, timestamp: t)
+            // ARKit pose is recorded as ground truth for evaluation only; it is not fed into the core.
+            if (t - lastGrayFrameTimestamp) >= (1.0 / 30.0),
+               let gray = Self.copyLumaPlane(frame.capturedImage) {
+                lastGrayFrameTimestamp = t
+                bridge.pushGrayFrame(gray, intrinsics: intrinsics, timestamp: t)
+            }
+
+            // Feed raw depth samples, not ARKit's reconstructed planes/scene mesh.
+            if let depthMap = frame.sceneDepth?.depthMap,
+               let depth = Self.copyDepthMap(depthMap) {
+                bridge.pushDepthFrame(
+                    depth: depth.values,
+                    width: depth.width,
+                    height: depth.height,
+                    cameraIntrinsics: intrinsics,
+                    timestamp: t,
+                    stride: 3
+                )
+            }
 
             if recorder.isRecording {
                 recorder.recordPose(position: pos, rotation: rot, timestamp: t)
@@ -209,6 +270,7 @@ struct ARWorldView: UIViewRepresentable {
                     self.telemetry.floorCells = stats.floor_cells
                     self.telemetry.multiLayerCells = stats.multi_layer_cells
                     self.telemetry.wallCells = stats.wall_cells
+                    self.telemetry.voxelCount = stats.voxel_count
                     self.telemetry.dynamicCount = dynObs.count
                     self.telemetry.breadcrumbCount = breadcrumbs.count
                     self.telemetry.lastStepStatus = Self.label(for: step.status)
@@ -223,37 +285,6 @@ struct ARWorldView: UIViewRepresentable {
                     )
                 }
             }
-        }
-
-        // MARK: - ARSCNViewDelegate (optional raw ARKit plane overlay)
-
-        func renderer(_ renderer: SCNSceneRenderer, didAdd node: SCNNode, for anchor: ARAnchor) {
-            guard let planeAnchor = anchor as? ARPlaneAnchor else { return }
-            let plane = SCNPlane(
-                width: CGFloat(planeAnchor.planeExtent.width),
-                height: CGFloat(planeAnchor.planeExtent.height)
-            )
-            plane.firstMaterial?.diffuse.contents = UIColor.systemTeal.withAlphaComponent(0.20)
-            plane.firstMaterial?.isDoubleSided = true
-            let planeNode = SCNNode(geometry: plane)
-            planeNode.eulerAngles.x = -.pi / 2
-            planeNode.position = SCNVector3(planeAnchor.center.x, 0, planeAnchor.center.z)
-            let wrapper = SCNNode()
-            wrapper.simdTransform = planeAnchor.transform
-            wrapper.name = anchor.identifier.uuidString
-            wrapper.addChildNode(planeNode)
-            arkitPlanesNode.addChildNode(wrapper)
-        }
-
-        func renderer(_ renderer: SCNSceneRenderer, didUpdate node: SCNNode, for anchor: ARAnchor) {
-            guard let planeAnchor = anchor as? ARPlaneAnchor,
-                  let wrapper = arkitPlanesNode.childNode(withName: anchor.identifier.uuidString, recursively: false),
-                  let planeNode = wrapper.childNodes.first,
-                  let plane = planeNode.geometry as? SCNPlane else { return }
-            wrapper.simdTransform = planeAnchor.transform
-            plane.width = CGFloat(planeAnchor.planeExtent.width)
-            plane.height = CGFloat(planeAnchor.planeExtent.height)
-            planeNode.position = SCNVector3(planeAnchor.center.x, 0, planeAnchor.center.z)
         }
 
         // MARK: - 3D Overlay Rendering

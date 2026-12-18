@@ -12,6 +12,7 @@ checksum = "8babf46d4c1c9d92deac9f7be466f76dfc4482b6452fc5024b5e8daf6ffeb3ee"
 name = "world-core"
 version = "0.1.0"
 dependencies = [
+ "world-localization",
  "world-map",
  "world-math",
  "world-perception",
@@ -32,6 +33,14 @@ version = "0.1.0"
 dependencies = [
  "world-core",
  "world-map",
+ "world-math",
+ "world-perception",
+]
+
+[[package]]
+name = "world-localization"
+version = "0.1.0"
+dependencies = [
  "world-math",
 ]
 

@@ -8,3 +8,4 @@ license.workspace = true
 world-math = { workspace = true }
 world-map = { workspace = true }
 world-perception = { workspace = true }
+world-localization = { workspace = true }

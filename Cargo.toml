@@ -4,6 +4,7 @@ members = [
     "crates/world-math",
     "crates/world-map",
     "crates/world-perception",
+    "crates/world-localization",
     "crates/world-core",
     "crates/world-ffi",
     "crates/world-debug",
@@ -19,4 +20,5 @@ glam = "0.29"
 world-math = { path = "crates/world-math" }
 world-map = { path = "crates/world-map" }
 world-perception = { path = "crates/world-perception" }
+world-localization = { path = "crates/world-localization" }
 world-core = { path = "crates/world-core" }
