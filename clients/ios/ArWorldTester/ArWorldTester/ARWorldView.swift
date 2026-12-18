@@ -102,10 +102,12 @@ struct ARWorldView: UIViewRepresentable {
                 motionManager.startDeviceMotionUpdates(to: motionQueue) { [weak self] motion, _ in
                     guard let self, let m = motion else { return }
                     let g = Float(9.80665)
+                    // CoreMotion gravity points DOWN (-1 on Y when upright).
+                    // Specific force expected by ImuPredictor is (a - g), which equals +9.81 on Y when stationary.
                     let accel = SIMD3<Float>(
-                        Float(m.userAcceleration.x + m.gravity.x) * g,
-                        Float(m.userAcceleration.y + m.gravity.y) * g,
-                        Float(m.userAcceleration.z + m.gravity.z) * g
+                        Float(m.userAcceleration.x - m.gravity.x) * g,
+                        Float(m.userAcceleration.y - m.gravity.y) * g,
+                        Float(m.userAcceleration.z - m.gravity.z) * g
                     )
                     let gyro = SIMD3<Float>(
                         Float(m.rotationRate.x),
@@ -171,7 +173,7 @@ struct ARWorldView: UIViewRepresentable {
 
             if recorder.isRecording {
                 recorder.recordPose(position: pos, rotation: rot, timestamp: t)
-                recorder.recordFrame(intrinsics: intrinsics, timestamp: t)
+                recorder.recordFrame(intrinsics: intrinsics, pixelBuffer: frame.capturedImage, timestamp: t)
             }
 
             // FPS counter

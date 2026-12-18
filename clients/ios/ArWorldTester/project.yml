@@ -31,4 +31,6 @@ targets:
       - sdk: ARKit.framework
       - sdk: SceneKit.framework
       - sdk: CoreMotion.framework
+      - sdk: AVFoundation.framework
+      - sdk: CoreVideo.framework
       - sdk: SwiftUI.framework
