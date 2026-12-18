@@ -38,7 +38,7 @@ jobs:
         working-directory: clients/ios/ArWorldTester
         run: xcodegen generate
 
-      - name: Build iOS app (unsigned)
+      - name: Build iOS app (unsigned) and package IPA
         working-directory: clients/ios/ArWorldTester
         run: |
           xcodebuild \
@@ -47,6 +47,17 @@ jobs:
             -configuration Release \
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             build
+          mkdir -p ipa_stage/Payload
+          cp -r build/Build/Products/Release-iphoneos/ArWorldTester.app ipa_stage/Payload/
+          cd ipa_stage
+          zip -r ../ArWorldTester-unsigned.ipa Payload
+
+      - name: Upload unsigned IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ArWorldTester-iOS-unsigned-ipa
+          path: clients/ios/ArWorldTester/ArWorldTester-unsigned.ipa
