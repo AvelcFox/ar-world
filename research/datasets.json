@@ -1,0 +1,96 @@
+{
+  "schema_version": 1,
+  "target": "RGB + IMU first; no LiDAR requirement",
+  "datasets": [
+    {
+      "name": "TartanAir V2",
+      "role": ["primary depth training", "scene diversity", "temporal geometry", "synthetic IMU/VIO experiments"],
+      "modalities": ["RGB", "depth", "semantic segmentation", "camera poses", "IMU", "optical flow"],
+      "coverage": "indoor, outdoor, urban, nature, varied lighting/weather",
+      "license_note": "Dataset CC BY 4.0; toolkit MIT per official documentation. Verify current terms for the exact release.",
+      "url": "https://tartanair.org/",
+      "priority": 1,
+      "caveat": "Full corpus is very large; start with a small curated subset and hold out complete environments. Synthetic-to-real gap remains."
+    },
+    {
+      "name": "Hypersim",
+      "role": ["indoor depth supervision", "surface geometry", "semantic/instance understanding"],
+      "modalities": ["RGB", "dense depth", "camera parameters", "semantic/instance labels", "scene geometry"],
+      "coverage": "photorealistic synthetic indoor scenes",
+      "license_note": "Review dataset and source-asset terms before redistribution or commercial use.",
+      "url": "https://github.com/apple-aiml-research/ml-hypersim",
+      "priority": 2,
+      "caveat": "Indoor-only; synthetic appearance differs from phone captures."
+    },
+    {
+      "name": "ScanNet",
+      "role": ["real indoor RGB-D fine-tuning", "semantic mapping evaluation"],
+      "modalities": ["RGB-D video", "camera poses", "surface reconstructions", "instance semantics"],
+      "coverage": "real indoor scans",
+      "license_note": "Access requires accepting ScanNet terms; do not redistribute data without permission.",
+      "url": "https://www.scan-net.org/ScanNet/",
+      "priority": 3,
+      "caveat": "Indoor only and RGB-D acquisition; use as offline supervision, not a runtime sensor assumption."
+    },
+    {
+      "name": "ARKitScenes",
+      "role": ["real indoor depth supervision", "domain adaptation"],
+      "modalities": ["RGB", "LiDAR-derived depth", "poses/metadata", "scene geometry"],
+      "coverage": "real indoor scenes captured on LiDAR-equipped iPad Pro devices",
+      "license_note": "Review Apple's dataset terms and repository instructions before downloading/using.",
+      "url": "https://github.com/apple/ARKitScenes",
+      "priority": 4,
+      "caveat": "Depth is training ground truth only; the target iPhone 12 runtime does not have rear LiDAR."
+    },
+    {
+      "name": "EuRoC MAV",
+      "role": ["VIO evaluation", "camera-IMU calibration and timing tests"],
+      "modalities": ["stereo grayscale images", "200 Hz IMU", "ground-truth motion", "calibration"],
+      "coverage": "micro aerial vehicle indoor sequences",
+      "license_note": "Check dataset terms at the official ETH page.",
+      "url": "https://projects.asl.ethz.ch/datasets/euroc-mav/",
+      "priority": 5,
+      "caveat": "Not a dense depth training set; do not use its trajectory split as a substitute for phone domain validation."
+    },
+    {
+      "name": "TUM-VI",
+      "role": ["VIO evaluation", "temporal alignment and photometric calibration"],
+      "modalities": ["fisheye camera images", "200 Hz IMU", "motion-capture ground truth", "calibration"],
+      "coverage": "indoor/outdoor visual-inertial sequences",
+      "license_note": "Check the official TUM dataset terms.",
+      "url": "https://vision.in.tum.de/data/datasets/visual-inertial-dataset",
+      "priority": 6,
+      "caveat": "Primarily a motion-estimation benchmark, not dense depth supervision."
+    },
+    {
+      "name": "iPhone 12 custom capture set",
+      "role": ["final device-domain validation", "fine-tuning", "latency/thermal profiling"],
+      "modalities": ["RGB", "raw IMU", "camera intrinsics", "camera-IMU extrinsics", "monotonic timestamps"],
+      "coverage": "actual target-device environments",
+      "license_note": "User-owned recordings; obtain consent and avoid capturing identifiable bystanders/private spaces unnecessarily.",
+      "url": null,
+      "priority": 0,
+      "caveat": "Essential: benchmark on the regular iPhone 12, not Pro/Pro Max. Ground-truth depth is not required for every capture; use reference sequences where possible."
+    }
+  ],
+  "model_candidates": [
+    {
+      "name": "Depth Anything V2 Small",
+      "role": "teacher / baseline for monocular depth",
+      "url": "https://github.com/DepthAnything/Depth-Anything-V2",
+      "note": "24.8M parameter Small checkpoint; primarily relative depth. Do not treat raw output as metres. Check checkpoint licence and benchmark on target hardware."
+    },
+    {
+      "name": "Depth Pro 2 Small",
+      "role": "alternative teacher candidate for metric and temporal depth",
+      "url": "https://github.com/apple-aiml-research/ml-depth-pro-2",
+      "note": "Small model is listed at 97 MB; no training/evaluation code in that repository. Heavier candidate; not presumed suitable for on-device real-time."
+    },
+    {
+      "name": "MobileNetV3-small encoder + lightweight decoder",
+      "role": "first trainable mobile student baseline",
+      "url": "https://github.com/pytorch/vision",
+      "note": "Candidate architecture only. Measure accuracy, model size, latency and thermal behaviour before committing."
+    }
+  ]
+}

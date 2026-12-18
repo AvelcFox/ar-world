@@ -42,3 +42,7 @@ A platform-provided metric depth image is a sensor measurement, not a platform-g
 ## Validation
 
 Run `cargo fmt --all -- --check`, `cargo test --workspace`, and `cargo build -p world-ffi --release`. iOS compilation still requires Xcode on macOS; the Debian Airi server cannot validate Swift/Xcode compilation.
+
+## Learned perception research track
+
+The model-training plan and Google Colab scaffolds live under `research/`. The intended split is explicit: learned RGB perception predicts depth/uncertainty and candidate completion; the Rust runtime owns pose-aware fusion, observed-vs-predicted provenance, submaps and queries. RGB+IMU must remain the baseline input; depth is optional. See `research/README.md` for dataset selection, licences, evaluation gates and limitations.
