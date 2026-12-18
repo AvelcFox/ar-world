@@ -1,0 +1,52 @@
+name: iOS Client Build
+
+on:
+  push:
+    branches: [ ios-client ]
+  pull_request:
+    branches: [ ios-client, main ]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-ios-client:
+    name: Build ArWorldTester (iOS arm64, unsigned)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain with iOS target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build world-ffi for iOS (release)
+        run: |
+          cargo build -p world-ffi --release --target aarch64-apple-ios
+          mkdir -p clients/ios/ArWorldTester/Vendor
+          cp target/aarch64-apple-ios/release/libworld_ffi.a clients/ios/ArWorldTester/Vendor/
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: clients/ios/ArWorldTester
+        run: xcodegen generate
+
+      - name: Build iOS app (unsigned)
+        working-directory: clients/ios/ArWorldTester
+        run: |
+          xcodebuild \
+            -project ArWorldTester.xcodeproj \
+            -scheme ArWorldTester \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            build

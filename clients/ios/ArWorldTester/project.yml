@@ -1,0 +1,34 @@
+name: ArWorldTester
+options:
+  bundleIdPrefix: com.avelcfox
+  deploymentTarget:
+    iOS: "16.0"
+  xcodeVersion: "15.0"
+
+targets:
+  ArWorldTester:
+    type: application
+    platform: iOS
+    sources:
+      - path: ArWorldTester
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.avelcfox.arworldtester
+        SWIFT_VERSION: "5.9"
+        SWIFT_OBJC_BRIDGING_HEADER: ArWorldTester/ArWorldTester-Bridging-Header.h
+        HEADER_SEARCH_PATHS:
+          - "$(SRCROOT)/../../../crates/world-ffi/include"
+        LIBRARY_SEARCH_PATHS:
+          - "$(SRCROOT)/Vendor"
+        OTHER_LDFLAGS:
+          - "-lworld_ffi"
+          - "-lc++"
+        ENABLE_BITCODE: NO
+        TARGETED_DEVICE_FAMILY: "1"
+        INFOPLIST_FILE: ArWorldTester/Info.plist
+        CODE_SIGN_STYLE: Automatic
+    frameworks:
+      - sdk: ARKit.framework
+      - sdk: SceneKit.framework
+      - sdk: CoreMotion.framework
+      - sdk: SwiftUI.framework
